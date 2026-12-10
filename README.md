@@ -57,6 +57,14 @@ npx worktreeradar --json
 npx worktreeradar report --out radar-report.html --theme light
 ```
 
+## AI Assistant Integration
+
+WorktreeRadar is a standalone, zero-dependency CLI plus a local VS Code/Cursor extension — not an MCP server, plugin manifest bundle, or installable Agent Skill. Its tested integration surface is direct CLI invocation from Claude Code, Codex CLI, Cursor, Aider, or another agent shell, together with the editor extension for Cursor/VS Code users running parallel worktrees.
+
+- **Tested install/run:** `npx worktreeradar@0.1.0 demo` for the isolated 3-worktree demo, or `npx worktreeradar@0.1.0 --json` in a real repository (requires Node.js 20+ and Git).
+- **Claude Code / Codex CLI / Cursor workflow:** ask the agent to run `npx worktreeradar@0.1.0 --strict` before merging parallel worktrees, or use the local VSIX extension below for live cross-worktree collision annotations.
+- **Agent Skills note:** this repository does not ship `SKILL.md`; if you maintain your own agent skills, they can invoke the CLI commands above as ordinary shell commands.
+
 ## VS Code / Cursor Extension
 
 Open VSX ID: `xudukongju.worktreeradar`
