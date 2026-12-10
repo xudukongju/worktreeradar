@@ -1,0 +1,158 @@
+{
+  "name": "worktreeradar",
+  "displayName": "WorktreeRadar",
+  "description": "Real-time cross-worktree edit collision radar, zero-write git merge-tree conflict matrix, and .env key parity for parallel AI coding agents.",
+  "version": "0.1.0",
+  "publisher": "xudukongju",
+  "license": "MIT",
+  "author": {
+    "name": "xudukongju"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xudukongju/worktreeradar.git"
+  },
+  "homepage": "https://github.com/xudukongju/worktreeradar#readme",
+  "bugs": {
+    "url": "https://github.com/xudukongju/worktreeradar/issues"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "SCM Providers",
+    "Other"
+  ],
+  "keywords": [
+    "git",
+    "worktree",
+    "merge",
+    "conflict",
+    "cursor",
+    "claude",
+    "codex",
+    "ai-agents",
+    "parallel-agents"
+  ],
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0F172A",
+    "theme": "dark"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:.git",
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "worktreeradar",
+          "title": "WorktreeRadar",
+          "icon": "media/activity-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "worktreeradar": [
+        {
+          "id": "worktreeradar.collisions",
+          "name": "Active Collisions"
+        },
+        {
+          "id": "worktreeradar.mergeMatrix",
+          "name": "Merge-Tree Matrix"
+        },
+        {
+          "id": "worktreeradar.envParity",
+          "name": ".env Key Parity"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "worktreeradar.refresh",
+        "title": "Refresh Scan",
+        "category": "WorktreeRadar",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "worktreeradar.peekDiff",
+        "title": "Peek Cross-Worktree Diff",
+        "category": "WorktreeRadar"
+      },
+      {
+        "command": "worktreeradar.openWorktreeFile",
+        "title": "Open File in Worktree",
+        "category": "WorktreeRadar"
+      },
+      {
+        "command": "worktreeradar.showMatrixReport",
+        "title": "Open Radar Report",
+        "category": "WorktreeRadar",
+        "icon": "$(preview)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "worktreeradar.refresh",
+          "when": "view == worktreeradar.collisions",
+          "group": "navigation"
+        },
+        {
+          "command": "worktreeradar.showMatrixReport",
+          "when": "view == worktreeradar.mergeMatrix",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "WorktreeRadar",
+      "properties": {
+        "worktreeradar.proximityLines": {
+          "type": "integer",
+          "default": 3,
+          "minimum": 0,
+          "maximum": 50,
+          "description": "Maximum line gap between hunks in different worktrees to flag as a hard LINE_OVERLAP."
+        },
+        "worktreeradar.debounceMs": {
+          "type": "integer",
+          "default": 800,
+          "minimum": 100,
+          "maximum": 10000,
+          "description": "Debounce delay (ms) before rescanning after file saves, peer worktree edits, or .git metadata changes."
+        },
+        "worktreeradar.watchWorktrees": {
+          "type": "boolean",
+          "default": true,
+          "description": "Watch active worktree working trees (excluding heavy build/dependency directories) to detect live uncommitted edits from peer agents in real time."
+        },
+        "worktreeradar.maxWatchedWorktrees": {
+          "type": "integer",
+          "default": 8,
+          "minimum": 1,
+          "maximum": 32,
+          "description": "Maximum number of active worktree directories to attach live file-system watchers to."
+        },
+        "worktreeradar.envFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            ".env",
+            ".env.local",
+            ".env.development",
+            ".env.development.local",
+            ".env.test",
+            ".dev.vars"
+          ],
+          "description": "Ignored environment files to compare by key names only across worktrees (values are never read or shown)."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node-version: ["20", "22"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Show environment versions
+        run: |
+          node -v
+          git --version
+
+      - name: Build deterministic VS Code extension & VSIX
+        run: npm run build:vsix
+
+      - name: Run full test suite (core, CLI, security, VSIX integrity)
+        run: npm test
+
+      - name: Verify CLI demo and strict exit code
+        shell: bash
+        run: |
+          node bin/worktreeradar.mjs demo
+          set +e
+          node bin/worktreeradar.mjs demo --strict --json > /dev/null
+          CODE=$?
+          set -e
+          if [ "$CODE" -ne 2 ]; then
+            echo "Expected exit code 2 for demo --strict, got $CODE"
+            exit 1
+          fi
+
+      - name: Verify npm tarball dry-run
+        run: npm pack --dry-run

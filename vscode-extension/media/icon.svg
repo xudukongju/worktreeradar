@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <clipPath id="badge-clip">
+      <rect x="4" y="4" width="120" height="120" rx="26"/>
+    </clipPath>
+  </defs>
+
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="#0F172A"/>
+
+  <!-- Concentric radar rings cleanly clipped inside the badge -->
+  <g clip-path="url(#badge-clip)">
+    <circle cx="82" cy="48" r="46" stroke="#1E293B" stroke-width="2"/>
+    <circle cx="82" cy="48" r="31" stroke="#334155" stroke-width="2" stroke-dasharray="5 5"/>
+    <circle cx="82" cy="48" r="18" stroke="#DC2626" stroke-opacity="0.5" stroke-width="2.5"/>
+  </g>
+
+  <rect x="5" y="5" width="118" height="118" rx="25" stroke="#1E293B" stroke-width="2"/>
+
+  <!-- Base trunk & diverging worktree branches -->
+  <path d="M36 92 V48" stroke="#F8FAFC" stroke-width="6.5" stroke-linecap="round"/>
+  <path d="M36 74 C36 59 58 57 82 48" stroke="#38BDF8" stroke-width="6.5" stroke-linecap="round"/>
+  <path d="M36 48 H82" stroke="#F8FAFC" stroke-width="6.5" stroke-linecap="round"/>
+
+  <!-- Base & trunk commit nodes -->
+  <circle cx="36" cy="92" r="8" fill="#0F172A" stroke="#F8FAFC" stroke-width="5"/>
+  <circle cx="36" cy="48" r="7.5" fill="#0F172A" stroke="#F8FAFC" stroke-width="5"/>
+
+  <!-- Collision beacon -->
+  <circle cx="82" cy="48" r="10.5" fill="#DC2626"/>
+  <circle cx="82" cy="48" r="4.5" fill="#FEF2F2"/>
+</svg>
