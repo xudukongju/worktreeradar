@@ -34,6 +34,8 @@ async function createBaseRepo(prefix = 'wr-test-') {
   await git(mainDir, ['init', '-b', 'main']);
   await git(mainDir, ['config', 'user.email', 'test@worktreeradar.local']);
   await git(mainDir, ['config', 'user.name', 'WorktreeRadar Test']);
+  await git(mainDir, ['config', 'maintenance.auto', 'false']);
+  await git(mainDir, ['config', 'gc.auto', '0']);
   await writeFile(join(mainDir, '.gitignore'), '.env\n.env.local\n.env.*\n', 'utf8');
 
   const lines = Array.from({ length: 40 }, (_, i) => `export const line_${i + 1} = ${i + 1};`).join('\n') + '\n';
@@ -58,11 +60,17 @@ async function snapshotGitMetadata(gitDir) {
     for (const ent of entries) {
       const abs = join(dir, ent.name);
       const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+      if (ent.name === 'maintenance.lock') continue;
       if (ent.isDirectory()) {
         await walk(abs, rel);
       } else if (ent.isFile()) {
-        const st = await stat(abs);
-        result[rel] = { size: st.size, mtimeMs: st.mtimeMs };
+        try {
+          const st = await stat(abs);
+          result[rel] = { size: st.size, mtimeMs: st.mtimeMs };
+        } catch (err) {
+          if (err && err.code === 'ENOENT') continue;
+          throw err;
+        }
       }
     }
   }
@@ -824,6 +832,8 @@ test('C2: per-worktree failure is isolated with scanError without crashing healt
     await writeFile(join(wtGood, 'src', 'utils.ts'), 'export const VERSION = 20;\n', 'utf8');
 
     // Corrupt wt-bad's .git pointer file so git status inside wt-bad fails
+    // Remove first because Git for Windows sets the Hidden attribute on .git files (writeFile EPERM)
+    await rm(join(wtBad, '.git'), { force: true });
     await writeFile(join(wtBad, '.git'), 'gitdir: /nonexistent/broken/gitdir\n', 'utf8');
 
     const snapshot = await scanRepository(mainDir);
