@@ -27,12 +27,16 @@ function runBin(args, cwd = ROOT) {
 test('CLI --version and --help return 0 with expected text', async () => {
   const ver = await runBin(['--version']);
   assert.equal(ver.exitCode, 0);
-  assert.equal(ver.stdout.trim(), '0.1.0');
+  assert.equal(ver.stdout.trim(), '0.2.0');
 
   const help = await runBin(['--help']);
   assert.equal(help.exitCode, 0);
-  assert.match(help.stdout, /worktreeradar v0\.1\.0/);
+  assert.match(help.stdout, /worktreeradar v0\.2\.0/);
   assert.match(help.stdout, /--strict/);
+  assert.match(help.stdout, /\bhealth\b/);
+  assert.match(help.stdout, /\bconfig\b/);
+  assert.match(help.stdout, /\bports\b/);
+  assert.match(help.stdout, /--no-port-probe/);
 });
 
 test('CLI demo runs real 3-worktree collision scan, writes optional --report, and cleans up temp repo', async () => {
@@ -48,15 +52,25 @@ test('CLI demo runs real 3-worktree collision scan, writes optional --report, an
     assert.equal(parsed.summary.fileCollisionCount, 1);
     assert.equal(parsed.summary.predictedConflictPairCount, 1);
     assert.equal(parsed.summary.envIssueCount, 2);
+    assert.equal(parsed.summary.orphanDirCount, 1);
+    assert.equal(parsed.summary.worktreeHealthIssueCount, 1);
+    assert.equal(parsed.summary.configDriftCount, 3);
+    assert.equal(parsed.summary.portConflictCount, 2);
 
     // Temp demo directory must already be cleaned up after exit
     assert.equal(existsSync(parsed.meta.cwd), false, 'demo temp directory must be removed on exit');
 
-    // Generated HTML report must exist and contain zero <script>
+    // Generated HTML report must exist and contain zero <script> plus all v0.2.0 sections
     const html = await readFile(reportPath, 'utf8');
     assert.match(html, /WorktreeRadar Demo Report/);
     assert.equal(/<script\b/i.test(html), false);
     assert.match(html, /src\/session\.ts/);
+    assert.match(html, /Worktree Health/);
+    assert.match(html, /AI Config Parity/);
+    assert.match(html, /Dev-Server Port Radar/);
+    assert.match(html, /stale-agent/);
+    assert.match(html, /:3000/);
+    assert.match(html, /:8787/);
   } finally {
     await rm(outDir, { recursive: true, force: true });
   }
@@ -107,6 +121,62 @@ test('CLI --strict exits with code 0 on a clean multi-worktree repo and supports
     assert.equal(reportRes.exitCode, 0);
     const html = await readFile(reportFile, 'utf8');
     assert.match(html, /All worktrees clear/);
+
+    const healthRes = await runBin(['health', mainDir, '--no-color']);
+    assert.equal(healthRes.exitCode, 0);
+    assert.match(healthRes.stdout, /HEALTHY/);
+
+    const configRes = await runBin(['config', mainDir, '--no-color']);
+    assert.equal(configRes.exitCode, 0);
+    assert.match(configRes.stdout, /ALIGNED/);
+
+    const portsRes = await runBin(['ports', mainDir, '--no-port-probe', '--json']);
+    assert.equal(portsRes.exitCode, 0);
+    const portsJson = JSON.parse(portsRes.stdout);
+    assert.equal(portsJson.portRadar.probe.status, 'disabled');
+    assert.equal(portsJson.portRadar.conflicts.length, 0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('CLI health, config, and ports subcommands report JSON and text diagnostics accurately', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wr-cli-v02-'));
+  const mainDir = join(root, 'main');
+  const wtA = join(root, 'wt-a');
+  try {
+    await mkdir(join(mainDir, '.claude', 'rules'), { recursive: true });
+    await execGit(['init', '-b', 'main'], { cwd: mainDir, noOptionalLocks: false });
+    await execGit(['config', 'user.email', 't@t.local'], { cwd: mainDir, noOptionalLocks: false });
+    await execGit(['config', 'user.name', 't'], { cwd: mainDir, noOptionalLocks: false });
+    await writeFile(join(mainDir, '.gitignore'), '.claude/worktrees/\n.claude/rules/\n', 'utf8');
+    await writeFile(join(mainDir, 'wrangler.toml'), '[dev]\nport = 8787\n', 'utf8');
+    await execGit(['add', '.'], { cwd: mainDir, noOptionalLocks: false });
+    await execGit(['commit', '-m', 'init'], { cwd: mainDir, noOptionalLocks: false });
+
+    await writeFile(join(mainDir, '.claude', 'rules', 'guide.md'), 'DO_NOT_LEAK_CONFIG_BODY_12345\n', 'utf8');
+    await mkdir(join(mainDir, '.claude', 'worktrees', 'ghost-wt'), { recursive: true });
+    await writeFile(join(mainDir, '.claude', 'worktrees', 'ghost-wt', 'note.txt'), 'orphan\n', 'utf8');
+
+    await execGit(['worktree', 'add', '-b', 'feat/a', wtA], { cwd: mainDir, noOptionalLocks: false });
+
+    const healthJsonRes = await runBin(['health', mainDir, '--json']);
+    assert.equal(healthJsonRes.exitCode, 0);
+    const healthJson = JSON.parse(healthJsonRes.stdout);
+    assert.equal(healthJson.worktreeHealth.orphanDirs.length, 1);
+    assert.equal(healthJson.worktreeHealth.orphanDirs[0].name, 'ghost-wt');
+
+    const configJsonRes = await runBin(['config', mainDir, '--json']);
+    assert.equal(configJsonRes.exitCode, 0);
+    assert.equal(configJsonRes.stdout.includes('DO_NOT_LEAK_CONFIG_BODY_12345'), false);
+    const configJson = JSON.parse(configJsonRes.stdout);
+    assert.equal(configJson.configParity.issues.length, 1);
+    assert.equal(configJson.configParity.issues[0].status, 'missing_dir');
+
+    const portsTextRes = await runBin(['ports', mainDir, '--no-port-probe', '--no-color']);
+    assert.equal(portsTextRes.exitCode, 0);
+    assert.match(portsTextRes.stdout, /PORT CONFLICT/);
+    assert.match(portsTextRes.stdout, /:8787/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

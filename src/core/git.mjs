@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { lstat, realpath } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const DEFAULT_GIT_TIMEOUT_MS = 10_000;
 /**
@@ -506,4 +507,86 @@ export async function getGitTopLevel(cwd, options = {}) {
     signal: options.signal,
   });
   return canonicalPath(stdout.trim());
+}
+
+/**
+ * Check whether `canonicalTarget` is strictly contained within `canonicalRoot`
+ * (neither equal to root nor escaping via `..` or cross-drive absolute paths).
+ */
+export function isStrictlyInsideRoot(canonicalRoot, canonicalTarget) {
+  if (!canonicalRoot || !canonicalTarget) return false;
+  const rel = relative(canonicalRoot, canonicalTarget);
+  if (!rel || isAbsolute(rel)) return false;
+  if (rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../') || rel.startsWith('..\\')) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Resolve a relative path under `rootDir` while defending against both intermediate
+ * and leaf symlinks escaping the worktree root:
+ * 1. Rejects empty, NUL-containing, absolute, `.` or `..` segments.
+ * 2. Runs `lstat` on EVERY path segment from `rootDir` down to the target, rejecting
+ *    any symbolic link (intermediate directory or leaf) and requiring intermediate
+ *    segments to be real directories.
+ * 3. Verifies `realpath(target)` remains strictly inside `canonicalRoot`.
+ *
+ * Returns `{ absPath, realPath, stat }` or `null` if missing, symlinked, or out of bounds.
+ */
+export async function resolveContainedPathNoSymlinks(rootDir, relPath, canonicalRoot = null) {
+  if (!rootDir || typeof relPath !== 'string') return null;
+  const trimmed = relPath.trim();
+  if (!trimmed || trimmed.includes('\0')) return null;
+  if (isAbsolute(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('\\') || /^[A-Za-z]:/.test(trimmed)) {
+    return null;
+  }
+  const segments = trimmed.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').split('/');
+  if (segments.length === 0 || segments.some((seg) => !seg || seg === '.' || seg === '..')) {
+    return null;
+  }
+
+  let rootReal = canonicalRoot;
+  if (!rootReal) {
+    try {
+      rootReal = await realpath(rootDir);
+    } catch {
+      return null;
+    }
+  }
+
+  let cursor = rootDir;
+  let finalStat = null;
+  for (let i = 0; i < segments.length; i += 1) {
+    cursor = join(cursor, segments[i]);
+    let st;
+    try {
+      st = await lstat(cursor);
+    } catch {
+      return null;
+    }
+    if (st.isSymbolicLink()) {
+      return null;
+    }
+    if (i < segments.length - 1 && !st.isDirectory()) {
+      return null;
+    }
+    finalStat = st;
+  }
+
+  let targetReal;
+  try {
+    targetReal = await realpath(cursor);
+  } catch {
+    return null;
+  }
+  if (!isStrictlyInsideRoot(rootReal, targetReal)) {
+    return null;
+  }
+
+  return {
+    absPath: cursor,
+    realPath: targetReal,
+    stat: finalStat,
+  };
 }

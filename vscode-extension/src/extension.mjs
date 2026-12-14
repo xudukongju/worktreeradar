@@ -1,5 +1,6 @@
 import { basename, dirname, join, relative } from 'node:path';
 import * as vscode from 'vscode';
+import { DEFAULT_CONFIG_TARGETS } from '../../src/core/config-parity.mjs';
 import { DEFAULT_ENV_FILES } from '../../src/core/env-parity.mjs';
 import { canonicalPath, toPosixPath } from '../../src/core/git.mjs';
 import { renderHtmlReport } from '../../src/core/report.mjs';
@@ -367,10 +368,12 @@ class EnvParityTreeProvider {
     if (element) return element.children || [];
     if (!this.snapshot || this.snapshot.meta.singleWorktree) return [];
 
-    const issues = this.snapshot.envParity?.issues || [];
-    if (issues.length === 0) {
+    const envIssues = this.snapshot.envParity?.issues || [];
+    const configIssues = this.snapshot.configParity?.issues || [];
+
+    if (envIssues.length === 0 && configIssues.length === 0) {
       return [
-        new RadarTreeItem('All .env key names aligned', vscode.TreeItemCollapsibleState.None, {
+        new RadarTreeItem('All .env keys & AI configs aligned', vscode.TreeItemCollapsibleState.None, {
           description: `vs ${this.snapshot.envParity?.baselineLabel || 'main'}`,
           iconId: 'pass',
           iconColor: 'testing.iconPassed',
@@ -378,7 +381,7 @@ class EnvParityTreeProvider {
       ];
     }
 
-    return issues.map((issue) => {
+    const items = envIssues.map((issue) => {
       const children = [
         ...issue.missingKeys.map(
           (keyName) => new RadarTreeItem(`missing: ${keyName}`, vscode.TreeItemCollapsibleState.None, {
@@ -409,6 +412,201 @@ class EnvParityTreeProvider {
         },
       );
     });
+
+    if (configIssues.length > 0) {
+      const configChildren = configIssues.map((issue) => {
+        const subChildren = issue.status === 'missing_dir'
+          ? (issue.missingFiles || []).slice(0, 12).map(
+            (filePath) => new RadarTreeItem(`missing: ${filePath}`, vscode.TreeItemCollapsibleState.None, {
+              iconId: 'diff-removed',
+              iconColor: 'errorForeground',
+            }),
+          )
+          : [];
+        const statusDesc = issue.status === 'missing_dir'
+          ? `missing dir (${(issue.missingFiles || []).length} files)`
+          : issue.status === 'missing_file'
+            ? 'missing file'
+            : issue.status === 'extra_file'
+              ? 'extra file'
+              : `content drift (${(issue.baselineHash || '').slice(0, 7)} vs ${(issue.targetHash || '').slice(0, 7)})`;
+        return new RadarTreeItem(
+          `${issue.worktreeLabel} · ${issue.path}`,
+          subChildren.length > 0 ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
+          {
+            description: statusDesc,
+            tooltip: 'Compared by relative path and SHA-256 digest only — file contents are never stored.',
+            iconId: issue.status === 'missing_dir' || issue.status === 'missing_file' ? 'error' : 'warning',
+            iconColor: issue.status === 'missing_dir' || issue.status === 'missing_file'
+              ? 'errorForeground'
+              : 'editorWarning.foreground',
+            children: subChildren,
+          },
+        );
+      });
+
+      items.push(
+        new RadarTreeItem('AI Config Parity', vscode.TreeItemCollapsibleState.Expanded, {
+          description: `${configIssues.length} drift${configIssues.length === 1 ? '' : 's'}`,
+          tooltip: 'SHA-256 digest comparison across .claude, .cursor, .codex, CLAUDE.md, and AGENTS.md.',
+          iconId: 'settings-gear',
+          children: configChildren,
+        }),
+      );
+    }
+
+    return items;
+  }
+}
+
+class HealthPortsTreeProvider {
+  constructor() {
+    this._onDidChangeTreeData = new vscode.EventEmitter();
+    this.onDidChangeTreeData = this._onDidChangeTreeData.event;
+    this.snapshot = null;
+  }
+
+  update(snapshot) {
+    this.snapshot = snapshot;
+    this._onDidChangeTreeData.fire(undefined);
+  }
+
+  getTreeItem(element) {
+    return element;
+  }
+
+  getChildren(element) {
+    if (element) return element.children || [];
+    if (!this.snapshot) return [];
+
+    const health = this.snapshot.worktreeHealth;
+    const radar = this.snapshot.portRadar;
+    const stale = health?.staleWorktrees || [];
+    const orphans = health?.orphanDirs || [];
+    const locked = health?.lockedWorktrees || [];
+    const portConflicts = radar?.conflicts || [];
+    const declarations = radar?.declarations || [];
+    const isSingle = Boolean(this.snapshot.meta.singleWorktree);
+
+    if (
+      stale.length === 0
+      && orphans.length === 0
+      && portConflicts.length === 0
+      && (isSingle || (locked.length === 0 && declarations.length === 0))
+    ) {
+      if (isSingle) {
+        return [
+          new RadarTreeItem('Worktree health clear (single worktree)', vscode.TreeItemCollapsibleState.None, {
+            iconId: 'check',
+          }),
+        ];
+      }
+      return [
+        new RadarTreeItem('All worktrees healthy · No port conflicts', vscode.TreeItemCollapsibleState.None, {
+          iconId: 'pass',
+          iconColor: 'testing.iconPassed',
+        }),
+      ];
+    }
+
+    const roots = [];
+
+    if (stale.length > 0 || orphans.length > 0 || locked.length > 0) {
+      const healthChildren = [];
+      for (const item of stale) {
+        healthChildren.push(
+          new RadarTreeItem(item.label, vscode.TreeItemCollapsibleState.None, {
+            description: `${item.status} · ${item.reason}`,
+            tooltip: item.path,
+            iconId: 'error',
+            iconColor: 'errorForeground',
+          }),
+        );
+      }
+      for (const dir of orphans) {
+        healthChildren.push(
+          new RadarTreeItem(dir.relPath, vscode.TreeItemCollapsibleState.None, {
+            description: `${dir.kind} (${dir.topLevelEntryCount} entries)`,
+            tooltip: `${dir.path} — ${dir.reason}`,
+            iconId: 'warning',
+            iconColor: 'editorWarning.foreground',
+          }),
+        );
+      }
+      for (const wt of locked) {
+        healthChildren.push(
+          new RadarTreeItem(wt.label, vscode.TreeItemCollapsibleState.None, {
+            description: wt.lockReason ? `locked: ${wt.lockReason}` : 'locked',
+            tooltip: wt.path,
+            iconId: 'lock',
+          }),
+        );
+      }
+      for (const cmd of (health?.suggestedCommands || []).slice(0, 2)) {
+        healthChildren.push(
+          new RadarTreeItem(`$ ${cmd.command}`, vscode.TreeItemCollapsibleState.None, {
+            description: cmd.readOnly ? 'read-only hint' : 'manual cleanup',
+            tooltip: cmd.description,
+            iconId: 'terminal',
+          }),
+        );
+      }
+
+      roots.push(
+        new RadarTreeItem('Worktree Health', vscode.TreeItemCollapsibleState.Expanded, {
+          description: `${stale.length} stale · ${orphans.length} orphan`,
+          iconId: stale.length > 0 ? 'error' : orphans.length > 0 ? 'warning' : 'heart',
+          iconColor: stale.length > 0 ? 'errorForeground' : orphans.length > 0 ? 'editorWarning.foreground' : undefined,
+          children: healthChildren,
+        }),
+      );
+    }
+
+    if (portConflicts.length > 0) {
+      const conflictChildren = portConflicts.map((c) => {
+        const wtChildren = c.worktrees.map(
+          (w) => new RadarTreeItem(w.worktreeLabel, vscode.TreeItemCollapsibleState.None, {
+            description: w.sources.join(', '),
+            iconId: 'plug',
+          }),
+        );
+        const desc = c.inUse
+          ? `IN USE (${c.listeners.map((l) => `${l.process || 'pid'}:${l.pid ?? '?'}`).join(', ')})`
+          : `${c.worktreeCount} worktrees`;
+        return new RadarTreeItem(`Port :${c.port}`, vscode.TreeItemCollapsibleState.Expanded, {
+          description: desc,
+          tooltip: `Declared by ${c.worktrees.map((w) => w.worktreeLabel).join(', ')}`,
+          iconId: c.inUse ? 'error' : 'warning',
+          iconColor: c.inUse ? 'errorForeground' : 'editorWarning.foreground',
+          children: wtChildren,
+        });
+      });
+
+      roots.push(
+        new RadarTreeItem('Dev-Server Port Conflicts', vscode.TreeItemCollapsibleState.Expanded, {
+          description: `${portConflicts.length} conflict${portConflicts.length === 1 ? '' : 's'}`,
+          iconId: 'radio-tower',
+          children: conflictChildren,
+        }),
+      );
+    } else if (declarations.length > 0 && !isSingle) {
+      const declChildren = declarations.map(
+        (d) => new RadarTreeItem(`:${d.port} · ${d.worktreeLabel}`, vscode.TreeItemCollapsibleState.None, {
+          description: `${d.source} (${d.sourceDetail})`,
+          iconId: 'plug',
+        }),
+      );
+      roots.push(
+        new RadarTreeItem('Declared Dev Ports', vscode.TreeItemCollapsibleState.Collapsed, {
+          description: `${declarations.length} declared · 0 conflicts`,
+          iconId: 'pass',
+          iconColor: 'testing.iconPassed',
+          children: declChildren,
+        }),
+      );
+    }
+
+    return roots;
   }
 }
 
@@ -484,6 +682,7 @@ export function activate(context) {
   const collisionsProvider = new CollisionsTreeProvider();
   const mergeMatrixProvider = new MergeMatrixTreeProvider();
   const envParityProvider = new EnvParityTreeProvider();
+  const healthPortsProvider = new HealthPortsTreeProvider();
   const codeLensProvider = new RadarCodeLensProvider();
 
   const hardDecoration = vscode.window.createTextEditorDecorationType({
@@ -525,6 +724,8 @@ export function activate(context) {
       proximityLines: cfg.get('proximityLines', 3),
       debounceMs: cfg.get('debounceMs', 800),
       envFiles: cfg.get('envFiles', [...DEFAULT_ENV_FILES]),
+      configTargets: cfg.get('configTargets', [...DEFAULT_CONFIG_TARGETS]),
+      probeListeners: Boolean(cfg.get('probeListeners', true)),
       watchWorktrees: Boolean(cfg.get('watchWorktrees', true)),
       maxWatchedWorktrees,
     };
@@ -604,23 +805,55 @@ export function activate(context) {
   }
 
   function updateStatusBar(snapshot) {
-    if (!snapshot || snapshot.meta.singleWorktree) {
+    if (!snapshot) {
       statusBarItem.hide();
       return;
     }
 
     const s = snapshot.summary;
+    const healthIssues = s.worktreeHealthIssueCount || 0;
+    const configDrift = s.configDriftCount || 0;
+    const portConflicts = s.portConflictCount || 0;
+
+    if (snapshot.meta.singleWorktree) {
+      if (healthIssues === 0 && portConflicts === 0) {
+        statusBarItem.hide();
+        return;
+      }
+      const notes = [];
+      if (healthIssues > 0) notes.push(`${healthIssues} Stale/Orphan WT`);
+      if (portConflicts > 0) notes.push(`${portConflicts} Port Conflict`);
+      statusBarItem.text = `$(warning) ${notes.join(' · ')}`;
+      statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+      statusBarItem.tooltip = `Single active worktree with ${healthIssues} stale/orphan health notice(s) and ${portConflicts} port conflict(s)`;
+      statusBarItem.show();
+      return;
+    }
+
     const wtCount = s.activeWorktreeCount;
     const clashCount = s.lineOverlapCount + s.predictedConflictPairCount;
+    const tooltipSummary = [
+      `${s.lineOverlapCount} line overlaps`,
+      `${s.predictedConflictPairCount} merge conflict pairs`,
+      `${s.envIssueCount} .env drift`,
+      `${configDrift} AI config drift`,
+      `${portConflicts} port conflicts`,
+      `${healthIssues} stale/orphan WTs`,
+    ].join(', ');
 
     if (clashCount > 0) {
       statusBarItem.text = `$(git-compare) ${wtCount} WTs · ${s.lineOverlapCount} ${s.lineOverlapCount === 1 ? 'Clash' : 'Clashes'}`;
       statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
-      statusBarItem.tooltip = `${s.lineOverlapCount} line overlaps, ${s.predictedConflictPairCount} merge conflict pairs, ${s.envIssueCount} .env drift issues`;
+      statusBarItem.tooltip = tooltipSummary;
     } else if (s.fileCollisionCount > 0 || s.envIssueCount > 0) {
       statusBarItem.text = `$(git-compare) ${wtCount} WTs · ${s.fileCollisionCount} Same-File`;
       statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
-      statusBarItem.tooltip = `${s.fileCollisionCount} same-file touches, ${s.envIssueCount} .env drift issues`;
+      statusBarItem.tooltip = tooltipSummary;
+    } else if (portConflicts > 0 || configDrift > 0 || healthIssues > 0) {
+      const noticeCount = portConflicts + configDrift + healthIssues;
+      statusBarItem.text = `$(git-compare) ${wtCount} WTs · ${noticeCount} ${noticeCount === 1 ? 'Notice' : 'Notices'}`;
+      statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+      statusBarItem.tooltip = tooltipSummary;
     } else {
       statusBarItem.text = `$(git-compare) ${wtCount} WTs · Clean`;
       statusBarItem.backgroundColor = undefined;
@@ -750,6 +983,8 @@ export function activate(context) {
       const { stale, snapshot } = await scanner.scan(root, {
         proximityLines: cfg.proximityLines,
         envFiles: cfg.envFiles,
+        configTargets: cfg.configTargets,
+        probeListeners: cfg.probeListeners,
       });
       if (stale || !snapshot) return null;
 
@@ -760,6 +995,7 @@ export function activate(context) {
       collisionsProvider.update(snapshot);
       mergeMatrixProvider.update(snapshot);
       envParityProvider.update(snapshot);
+      healthPortsProvider.update(snapshot);
       codeLensProvider.update(snapshot);
       updateStatusBar(snapshot);
 
@@ -804,6 +1040,7 @@ export function activate(context) {
     vscode.window.registerTreeDataProvider('worktreeradar.collisions', collisionsProvider),
     vscode.window.registerTreeDataProvider('worktreeradar.mergeMatrix', mergeMatrixProvider),
     vscode.window.registerTreeDataProvider('worktreeradar.envParity', envParityProvider),
+    vscode.window.registerTreeDataProvider('worktreeradar.healthPorts', healthPortsProvider),
     vscode.languages.registerCodeLensProvider({ scheme: 'file' }, codeLensProvider),
     vscode.workspace.onDidSaveTextDocument(() => scheduleScan()),
     vscode.window.onDidChangeActiveTextEditor((editor) => {

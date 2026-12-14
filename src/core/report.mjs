@@ -268,6 +268,295 @@ function renderEnvParitySection(snapshot) {
     </section>`;
 }
 
+function renderWorktreeHealthSection(snapshot) {
+  const health = snapshot.worktreeHealth;
+  if (!health) {
+    return '';
+  }
+
+  const stale = health.staleWorktrees || [];
+  const orphans = health.orphanDirs || [];
+  const locked = health.lockedWorktrees || [];
+  const commands = health.suggestedCommands || [];
+
+  if (stale.length === 0 && orphans.length === 0 && locked.length === 0) {
+    return `
+      <section class="section">
+        <div class="section-head">
+          <h2>Worktree Health</h2>
+          ${renderStatusPill('Healthy', 'clean')}
+        </div>
+        <p class="empty-note">No stale/prunable worktrees, broken gitdir pointers, or unregistered orphan agent directories detected.</p>
+      </section>`;
+  }
+
+  const rows = [];
+  for (const item of stale) {
+    const label = item.status === 'broken_gitdir' || item.status === 'broken_git_pointer'
+      ? 'Broken pointer'
+      : item.status === 'prunable'
+        ? 'Prunable'
+        : item.status === 'missing_dir'
+          ? 'Missing dir'
+          : 'Inactive';
+    rows.push(`
+      <tr>
+        <td class="mono strong">${escapeHtml(item.label)}</td>
+        <td>${renderStatusPill(label, 'danger')}</td>
+        <td class="mono muted">${escapeHtml(item.path)}</td>
+        <td>${escapeHtml(item.reason || '')}</td>
+      </tr>`);
+  }
+  for (const dir of orphans) {
+    const label = dir.kind === 'broken_git_pointer'
+      ? 'Orphan (broken .git)'
+      : dir.kind === 'residual_orphan_dir'
+        ? 'Residual orphan'
+        : 'Orphan dir';
+    rows.push(`
+      <tr>
+        <td class="mono strong">${escapeHtml(dir.relPath)}</td>
+        <td>${renderStatusPill(label, 'warn')}</td>
+        <td class="mono muted">${escapeHtml(dir.path)}</td>
+        <td>${escapeHtml(dir.reason || '')} <span class="muted">(${escapeHtml(String(dir.topLevelEntryCount))} top-level ${dir.topLevelEntryCount === 1 ? 'entry' : 'entries'})</span></td>
+      </tr>`);
+  }
+  for (const wt of locked) {
+    rows.push(`
+      <tr>
+        <td class="mono strong">${escapeHtml(wt.label)}</td>
+        <td>${renderStatusPill('Locked', 'neutral')}</td>
+        <td class="mono muted">${escapeHtml(wt.path)}</td>
+        <td>${escapeHtml(wt.lockReason || 'Locked worktree')}</td>
+      </tr>`);
+  }
+
+  const cmdHtml = commands.length > 0
+    ? `<div class="order-block">
+        <h3>Suggested Read-Only &amp; Cleanup Commands (Not Executed)</h3>
+        <ol class="order-list">${commands.map((c, idx) => `
+          <li>
+            <span class="order-rank">${escapeHtml(String(idx + 1))}</span>
+            <code class="chip">${escapeHtml(c.command)}</code>
+            ${c.readOnly ? renderStatusPill('read-only', 'clean') : renderStatusPill('manual cleanup', 'warn')}
+            <span class="muted">${escapeHtml(c.description)}</span>
+          </li>`).join('')}
+        </ol>
+      </div>`
+    : '';
+
+  return `
+    <section class="section">
+      <div class="section-head">
+        <h2>Worktree Health</h2>
+        <span class="meta-note">${escapeHtml(String(stale.length))} stale · ${escapeHtml(String(orphans.length))} orphan dir${orphans.length === 1 ? '' : 's'} · ${escapeHtml(String(locked.length))} locked</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Entry</th>
+              <th>Status</th>
+              <th>Path</th>
+              <th>Detail</th>
+            </tr>
+          </thead>
+          <tbody>${rows.join('')}</tbody>
+        </table>
+      </div>
+      ${cmdHtml}
+    </section>`;
+}
+
+function renderConfigParitySection(snapshot) {
+  const parity = snapshot.configParity;
+  if (!parity) {
+    return '';
+  }
+
+  const truncatedWarningHtml = parity.truncated
+    ? '<p class="notice" style="margin-top: 12px; border-left: 3px solid var(--warn-border); color: var(--warn-text);"><strong>Partial scan (truncated):</strong> AI config parity hit the file-count or file-size cap; unchecked targets were not fully compared.</p>'
+    : '';
+
+  if (parity.issues.length === 0) {
+    const statusPill = parity.truncated
+      ? renderStatusPill('Partial (truncated)', 'warn')
+      : renderStatusPill('Configs aligned', 'clean');
+    return `
+      <section class="section">
+        <div class="section-head">
+          <h2>AI Config Parity</h2>
+          ${statusPill}
+        </div>
+        <p class="empty-note">No AI rule or context drift detected across scanned targets (.claude / .cursor / .codex / CLAUDE.md / AGENTS.md) relative to ${escapeHtml(parity.baselineLabel || 'main')}. Only SHA-256 digests are compared; file contents are never stored.</p>
+        ${truncatedWarningHtml}
+      </section>`;
+  }
+
+  const rows = parity.issues.map((issue) => {
+    const badge = issue.status === 'missing_dir'
+      ? renderStatusPill('Missing dir', 'danger')
+      : issue.status === 'missing_file'
+        ? renderStatusPill('Missing file', 'danger')
+        : issue.status === 'extra_file'
+          ? renderStatusPill('Extra file', 'neutral')
+          : renderStatusPill('Content drift', 'warn');
+
+    let detail = '';
+    if (issue.status === 'missing_dir') {
+      const count = (issue.missingFiles || []).length;
+      detail = count > 0
+        ? `<span class="muted">Missing ${escapeHtml(String(count))} file${count === 1 ? '' : 's'}:</span> ${(issue.missingFiles || []).slice(0, 6).map((f) => `<code class="chip chip-danger">${escapeHtml(f)}</code>`).join(' ')}`
+        : '<span class="muted">Directory missing in peer worktree</span>';
+    } else if (issue.status === 'content_drift') {
+      detail = `<span class="muted">SHA-256 mismatch:</span> <code class="chip">${escapeHtml((issue.baselineHash || '').slice(0, 10))}</code> <span class="muted">vs</span> <code class="chip">${escapeHtml((issue.targetHash || '').slice(0, 10))}</code>`;
+    } else if (issue.status === 'missing_file') {
+      detail = `<span class="muted">Present in ${escapeHtml(parity.baselineLabel || 'main')}</span> <code class="chip">${escapeHtml((issue.baselineHash || '').slice(0, 10))}</code>`;
+    } else {
+      detail = `<span class="muted">Only in ${escapeHtml(issue.worktreeLabel)}</span> <code class="chip">${escapeHtml((issue.targetHash || '').slice(0, 10))}</code>`;
+    }
+
+    return `
+      <tr>
+        <td class="mono strong">${escapeHtml(issue.worktreeLabel)}</td>
+        <td class="mono">${escapeHtml(issue.path)}</td>
+        <td>${badge}</td>
+        <td>${detail}</td>
+      </tr>`;
+  }).join('');
+
+  return `
+    <section class="section">
+      <div class="section-head">
+        <h2>AI Config Parity</h2>
+        <span class="meta-note">SHA-256 digests only · baseline ${escapeHtml(parity.baselineLabel || 'main')} · zero file content stored${parity.truncated ? ' · partial (truncated)' : ''}</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Worktree</th>
+              <th>Config Path</th>
+              <th>Status</th>
+              <th>Digest / Files</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      ${truncatedWarningHtml}
+    </section>`;
+}
+
+function renderPortRadarSection(snapshot) {
+  const radar = snapshot.portRadar;
+  if (!radar) {
+    return '';
+  }
+
+  const conflicts = radar.conflicts || [];
+  const declarations = radar.declarations || [];
+  const probeStatus = radar.probe?.status || 'skipped';
+  const probeNote = probeStatus === 'ok'
+    ? `read-only probe via ${radar.probe.tool || 'os'}`
+    : probeStatus === 'unavailable'
+      ? `listener probe unavailable (${radar.probe.reason || 'restricted'})`
+      : probeStatus === 'disabled'
+        ? 'listener probe disabled'
+        : 'static scan';
+
+  if (conflicts.length === 0 && declarations.length === 0) {
+    return `
+      <section class="section">
+        <div class="section-head">
+          <h2>Dev-Server Port Radar</h2>
+          ${renderStatusPill('No ports declared', 'clean')}
+        </div>
+        <p class="empty-note">No static dev-server ports declared across active worktrees.</p>
+      </section>`;
+  }
+
+  let bodyHtml = '';
+  if (conflicts.length > 0) {
+    const rows = conflicts.map((c) => {
+      const wtList = c.worktrees
+        .map((w) => `<div><span class="mono strong">${escapeHtml(w.worktreeLabel)}</span> <span class="muted">${escapeHtml(w.sources.join(', '))}</span></div>`)
+        .join('');
+      const listenerBadge = c.inUse
+        ? renderStatusPill(
+          `IN USE (${c.listeners.map((l) => `${l.process || 'pid'}:${l.pid ?? '?'}`).join(', ')})`,
+          'danger',
+        )
+        : renderStatusPill('Declared conflict', 'warn');
+      return `
+        <tr>
+          <td class="mono strong">:${escapeHtml(String(c.port))}</td>
+          <td>${listenerBadge}</td>
+          <td>${wtList}</td>
+        </tr>`;
+    }).join('');
+
+    bodyHtml = `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Port</th>
+              <th>Status</th>
+              <th>Conflicting Worktrees &amp; Sources</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+  } else {
+    const listenerByPort = new Map();
+    for (const l of radar.activeListeners || []) {
+      if (!listenerByPort.has(l.port)) listenerByPort.set(l.port, []);
+      listenerByPort.get(l.port).push(l);
+    }
+    const rows = declarations.map((d) => {
+      const listeners = listenerByPort.get(d.port) || [];
+      const badge = listeners.length > 0
+        ? renderStatusPill(
+          `Listening (${listeners.map((l) => `${l.process || 'pid'}:${l.pid ?? '?'}`).join(', ')})`,
+          'neutral',
+        )
+        : renderStatusPill('Idle', 'clean');
+      return `
+        <tr>
+          <td class="mono strong">:${escapeHtml(String(d.port))}</td>
+          <td class="mono">${escapeHtml(d.worktreeLabel)}</td>
+          <td class="mono muted">${escapeHtml(`${d.source} (${d.sourceDetail})`)}</td>
+          <td>${badge}</td>
+        </tr>`;
+    }).join('');
+    bodyHtml = `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Port</th>
+              <th>Worktree</th>
+              <th>Source</th>
+              <th>Listener</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+  }
+
+  return `
+    <section class="section">
+      <div class="section-head">
+        <h2>Dev-Server Port Radar</h2>
+        <span class="meta-note">${escapeHtml(String(conflicts.length))} conflict${conflicts.length === 1 ? '' : 's'} · ${escapeHtml(String(radar.stats?.inUsePortCount || 0))} in use · ${escapeHtml(probeNote)}</span>
+      </div>
+      ${bodyHtml}
+    </section>`;
+}
+
 export function renderHtmlReport(snapshot, options = {}) {
   const theme = options.theme === 'dark' ? 'dark' : 'light';
   const title = options.title || 'WorktreeRadar Report';
@@ -315,11 +604,21 @@ export function renderHtmlReport(snapshot, options = {}) {
       codeBg: '#F8FAFC',
     };
 
-  const headlineTone = s.hasBlockingRisk ? 'danger' : (s.fileCollisionCount > 0 || s.envIssueCount > 0) ? 'warn' : 'clean';
+  const healthIssues = s.worktreeHealthIssueCount || 0;
+  const configDrift = s.configDriftCount || 0;
+  const portConflicts = s.portConflictCount || 0;
+  const hasWarn = s.fileCollisionCount > 0 || s.envIssueCount > 0 || configDrift > 0 || portConflicts > 0 || healthIssues > 0;
+  const headlineTone = s.hasBlockingRisk ? 'danger' : hasWarn ? 'warn' : 'clean';
   const headlineStatus = s.hasBlockingRisk
     ? `${s.lineOverlapCount} line overlap${s.lineOverlapCount === 1 ? '' : 's'} · ${s.predictedConflictPairCount} merge conflict pair${s.predictedConflictPairCount === 1 ? '' : 's'}`
-    : s.fileCollisionCount > 0 || s.envIssueCount > 0
-      ? `${s.fileCollisionCount} same-file touch · ${s.envIssueCount} env drift`
+    : hasWarn
+      ? [
+        s.fileCollisionCount > 0 ? `${s.fileCollisionCount} same-file` : null,
+        s.envIssueCount > 0 ? `${s.envIssueCount} env drift` : null,
+        configDrift > 0 ? `${configDrift} AI config drift` : null,
+        portConflicts > 0 ? `${portConflicts} port conflict${portConflicts === 1 ? '' : 's'}` : null,
+        healthIssues > 0 ? `${healthIssues} stale/orphan WT` : null,
+      ].filter(Boolean).join(' · ')
       : 'All worktrees clear';
 
   return `<!DOCTYPE html>
@@ -646,11 +945,26 @@ export function renderHtmlReport(snapshot, options = {}) {
         <div class="metric-val ${s.envIssueCount > 0 ? 'warn' : 'clean'}">${escapeHtml(String(s.envIssueCount))}</div>
         <div class="metric-label">.env parity issues</div>
       </div>
+      <div class="metric">
+        <div class="metric-val ${configDrift > 0 ? 'warn' : 'clean'}">${escapeHtml(String(configDrift))}</div>
+        <div class="metric-label">AI config drifts</div>
+      </div>
+      <div class="metric">
+        <div class="metric-val ${portConflicts > 0 ? 'warn' : 'clean'}">${escapeHtml(String(portConflicts))}</div>
+        <div class="metric-label">Port conflicts</div>
+      </div>
+      <div class="metric">
+        <div class="metric-val ${healthIssues > 0 ? 'warn' : 'clean'}">${escapeHtml(String(healthIssues))}</div>
+        <div class="metric-label">Stale / orphan WTs</div>
+      </div>
     </section>
 
     ${renderCollisionsSection(snapshot)}
     ${renderMergeSection(snapshot)}
     ${renderEnvParitySection(snapshot)}
+    ${renderConfigParitySection(snapshot)}
+    ${renderPortRadarSection(snapshot)}
+    ${renderWorktreeHealthSection(snapshot)}
     ${renderWorktreeTable(snapshot)}
 
     <footer>

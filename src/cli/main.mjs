@@ -4,18 +4,29 @@ import { parseArgs } from 'node:util';
 import { renderHtmlReport } from '../core/report.mjs';
 import { scanRepository, WORKTREERADAR_VERSION } from '../core/scanner.mjs';
 import { runDemoScan } from './demo.mjs';
-import { formatEnvText, formatMatrixText, formatScanText } from './formatters.mjs';
+import {
+  formatConfigText,
+  formatEnvText,
+  formatHealthText,
+  formatMatrixText,
+  formatPortsText,
+  formatScanText,
+} from './formatters.mjs';
 
 const HELP_TEXT = `worktreeradar v${WORKTREERADAR_VERSION}
-Zero-dependency local radar for cross-worktree live collisions, zero-write merge-tree previews, and .env key parity.
+Zero-dependency local radar for cross-worktree live collisions, zero-write merge-tree previews,
+worktree health, AI config & .env key parity, and dev-server port conflicts.
 
 Usage:
   worktreeradar [command] [path] [options]
 
 Commands:
-  scan [path]      Full scan: live collisions, merge-tree matrix, merge order, .env parity (default)
+  scan [path]      Full scan: collisions, merge-tree matrix, health, .env/AI config parity, ports (default)
   matrix [path]    Pairwise git merge-tree conflict matrix & recommended merge order
   env [path]       .env / .dev.vars key-name parity drift across worktrees (never prints values)
+  health [path]    Read-only stale/prunable worktree & orphan agent directory health check
+  config [path]    AI config directory/file parity (.claude, .cursor, .codex, CLAUDE.md, AGENTS.md)
+  ports [path]     Dev-server static port declarations, cross-worktree conflicts & live listeners
   report [path]    Generate standalone zero-script HTML report (--out <file>)
   demo             Run a live scan on an isolated temporary 3-worktree collision repo
 
@@ -27,6 +38,7 @@ Options:
   --theme <light|dark> HTML report theme (default: light)
   --proximity <n>      Line proximity threshold for LINE_OVERLAP (default: 3)
   --max-dirty <n>      Per-worktree dirty file circuit breaker (default: 2000)
+  --no-port-probe      Disable read-only OS listening socket probe for port radar
   --no-color           Disable ANSI colors
   -v, --version        Show version
   -h, --help           Show help
@@ -59,6 +71,7 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         theme: { type: 'string', default: 'light' },
         proximity: { type: 'string' },
         'max-dirty': { type: 'string' },
+        'no-port-probe': { type: 'boolean', default: false },
         'no-color': { type: 'boolean', default: false },
         version: { type: 'boolean', short: 'v', default: false },
         help: { type: 'boolean', short: 'h', default: false },
@@ -81,7 +94,7 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
     return 0;
   }
 
-  const knownCommands = new Set(['scan', 'matrix', 'env', 'report', 'demo']);
+  const knownCommands = new Set(['scan', 'matrix', 'env', 'health', 'config', 'ports', 'report', 'demo']);
   let command = 'scan';
   let targetPath = process.cwd();
 
@@ -111,6 +124,7 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
   const scanOptions = {
     ...(proximityLines !== undefined ? { proximityLines } : {}),
     ...(maxDirtyFiles !== undefined ? { maxDirtyFiles } : {}),
+    ...(values['no-port-probe'] ? { probeListeners: false } : {}),
   };
 
   const reportOut = values.out || values.report || null;
@@ -148,7 +162,13 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
       ? { meta: snapshot.meta, mergeMatrix: snapshot.mergeMatrix, mergeOrder: snapshot.mergeOrder, summary: snapshot.summary }
       : command === 'env'
         ? { meta: snapshot.meta, envParity: snapshot.envParity, summary: snapshot.summary }
-        : snapshot;
+        : command === 'health'
+          ? { meta: snapshot.meta, worktreeHealth: snapshot.worktreeHealth, summary: snapshot.summary }
+          : command === 'config'
+            ? { meta: snapshot.meta, configParity: snapshot.configParity, summary: snapshot.summary }
+            : command === 'ports'
+              ? { meta: snapshot.meta, portRadar: snapshot.portRadar, summary: snapshot.summary }
+              : snapshot;
     stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
   } else if (command === 'report') {
     stdout.write(`Report written to ${resolve(reportOut)} (${theme} theme)\n`);
@@ -156,6 +176,12 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
     stdout.write(`${formatMatrixText(snapshot, { color: useColor })}\n`);
   } else if (command === 'env') {
     stdout.write(`${formatEnvText(snapshot, { color: useColor })}\n`);
+  } else if (command === 'health') {
+    stdout.write(`${formatHealthText(snapshot, { color: useColor })}\n`);
+  } else if (command === 'config') {
+    stdout.write(`${formatConfigText(snapshot, { color: useColor })}\n`);
+  } else if (command === 'ports') {
+    stdout.write(`${formatPortsText(snapshot, { color: useColor })}\n`);
   } else {
     stdout.write(`${formatScanText(snapshot, { color: useColor })}\n`);
     if (reportOut) {

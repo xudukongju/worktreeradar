@@ -1,7 +1,7 @@
 {
   "name": "worktreeradar",
-  "version": "0.1.0",
-  "description": "Zero-dependency local radar for cross-worktree live edit collisions, zero-write git merge-tree conflict prediction, and .env key parity across parallel AI coding agents.",
+  "version": "0.2.0",
+  "description": "Zero-dependency local radar for cross-worktree live edit collisions, zero-write git merge-tree conflict prediction, stale/orphan worktree health, AI config & .env key parity, and dev-server port conflicts across parallel AI coding agents.",
   "type": "module",
   "license": "MIT",
   "author": "xudukongju",

@@ -327,15 +327,17 @@ test('VSIX archive contains valid OPC structure, 128x128 PNG icon, zero node_mod
   const manifestXml = entries.get('extension.vsixmanifest').toString('utf8');
   assert.match(manifestXml, /Id="worktreeradar"/);
   assert.match(manifestXml, /Publisher="xudukongju"/);
-  assert.match(manifestXml, /Version="0\.1\.0"/);
+  assert.match(manifestXml, /Version="0\.2\.0"/);
 
   // Validate extension/package.json contributions
   const extPkg = JSON.parse(entries.get('extension/package.json').toString('utf8'));
   assert.equal(extPkg.publisher, 'xudukongju');
   assert.equal(extPkg.name, 'worktreeradar');
   assert.equal(extPkg.main, './dist/extension.js');
-  assert.equal(extPkg.contributes.views.worktreeradar.length, 3);
+  assert.equal(extPkg.contributes.views.worktreeradar.length, 4);
   assert.equal(extPkg.contributes.commands.length, 4);
+  assert.ok(extPkg.contributes.configuration.properties['worktreeradar.configTargets']);
+  assert.ok(extPkg.contributes.configuration.properties['worktreeradar.probeListeners']);
 
   // Validate extension/media/icon.png PNG magic header & exact 128x128 dimensions
   const png = entries.get('extension/media/icon.png');
@@ -533,6 +535,76 @@ test('H2: extension watches active peer worktrees in real time, ignores heavy di
     extExports.deactivate();
     assert.equal(host.watchers.length > 0, true);
     assert.equal(host.watchers.every((w) => w.disposed), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('v0.2.0: bundled extension populates Health & Ports and AI Config views, and gently alerts on single-worktree orphans without heavy watchers', async () => {
+  const buildResult = buildVsix();
+  const zipBuf = await readFile(buildResult.zipInfo.outZipPath);
+  const entries = readZipEntries(zipBuf);
+  const extensionSource = entries.get('extension/dist/extension.js').toString('utf8');
+
+  const root = await mkdtemp(join(tmpdir(), 'wr-vsix-v02-'));
+  const mainDir = join(root, 'main');
+  const wtA = join(root, 'wt-a');
+
+  try {
+    await mkdir(join(mainDir, '.claude', 'rules'), { recursive: true });
+    await execGit(['init', '-b', 'main'], { cwd: mainDir, noOptionalLocks: false });
+    await execGit(['config', 'user.email', 't@t.local'], { cwd: mainDir, noOptionalLocks: false });
+    await execGit(['config', 'user.name', 't'], { cwd: mainDir, noOptionalLocks: false });
+    await writeFile(join(mainDir, '.gitignore'), '.claude/worktrees/\n.claude/rules/\n', 'utf8');
+    await writeFile(join(mainDir, 'wrangler.toml'), '[dev]\nport = 8787\n', 'utf8');
+    await execGit(['add', '.'], { cwd: mainDir, noOptionalLocks: false });
+    await execGit(['commit', '-m', 'init'], { cwd: mainDir, noOptionalLocks: false });
+
+    // Single worktree with an orphan agent dir -> gentle status bar warning, 0 multi-worktree watchers
+    await mkdir(join(mainDir, '.claude', 'worktrees', 'stale-single'), { recursive: true });
+    await writeFile(
+      join(mainDir, '.claude', 'worktrees', 'stale-single', '.git'),
+      'gitdir: /nonexistent/stale-single\n',
+      'utf8',
+    );
+
+    const singleHost = createMockVscodeHost(mainDir, join(mainDir, 'wrangler.toml'), 2, {
+      probeListeners: false,
+    });
+    const { exports: singleExt } = loadBundledExtension(extensionSource, singleHost.vscode);
+    const singleApi = singleExt.activate({ subscriptions: [] });
+    const singleSnap = await singleApi.runScanNow();
+    assert.equal(singleSnap.meta.singleWorktree, true);
+    assert.equal(singleSnap.summary.orphanDirCount, 1);
+    assert.equal(singleHost.statusBarItem.visible, true);
+    assert.match(singleHost.statusBarItem.text, /1 Stale\/Orphan WT/);
+    assert.equal(singleApi.getWatchedWorktreePaths().length, 0);
+    const singleHealthItems = singleHost.registeredProviders.get('worktreeradar.healthPorts').getChildren();
+    assert.equal(singleHealthItems.some((item) => item.label === 'Worktree Health'), true);
+    singleExt.deactivate();
+
+    // Add a second worktree + AI config drift + port conflict
+    await writeFile(join(mainDir, '.claude', 'rules', 'policy.md'), 'SECRET_RULE_CONTENT_XYZ987\n', 'utf8');
+    await execGit(['worktree', 'add', '-b', 'feat/a', wtA], { cwd: mainDir, noOptionalLocks: false });
+
+    const multiHost = createMockVscodeHost(mainDir, join(mainDir, 'wrangler.toml'), 2, {
+      probeListeners: false,
+    });
+    const { exports: multiExt } = loadBundledExtension(extensionSource, multiHost.vscode);
+    const multiApi = multiExt.activate({ subscriptions: [] });
+    const multiSnap = await multiApi.runScanNow();
+    assert.equal(multiSnap.summary.configDriftCount, 1);
+    assert.equal(multiSnap.summary.portConflictCount, 1);
+
+    const envAndConfigItems = multiHost.registeredProviders.get('worktreeradar.envParity').getChildren();
+    assert.equal(envAndConfigItems.some((i) => i.label === 'AI Config Parity'), true);
+    assert.equal(JSON.stringify(envAndConfigItems).includes('SECRET_RULE_CONTENT_XYZ987'), false);
+
+    const healthPortItems = multiHost.registeredProviders.get('worktreeradar.healthPorts').getChildren();
+    assert.equal(healthPortItems.some((i) => i.label === 'Worktree Health'), true);
+    assert.equal(healthPortItems.some((i) => i.label === 'Dev-Server Port Conflicts'), true);
+
+    multiExt.deactivate();
   } finally {
     await rm(root, { recursive: true, force: true });
   }

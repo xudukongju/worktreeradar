@@ -1,8 +1,8 @@
 {
   "name": "worktreeradar",
   "displayName": "WorktreeRadar",
-  "description": "Real-time cross-worktree edit collision radar, zero-write git merge-tree conflict matrix, and .env key parity for parallel AI coding agents.",
-  "version": "0.1.0",
+  "description": "Real-time cross-worktree edit collision radar, zero-write git merge-tree conflict matrix, stale/orphan worktree health, AI config & .env key parity, and dev-server port radar for parallel AI coding agents.",
+  "version": "0.2.0",
   "publisher": "xudukongju",
   "license": "MIT",
   "author": {
@@ -66,7 +66,11 @@
         },
         {
           "id": "worktreeradar.envParity",
-          "name": ".env Key Parity"
+          "name": "Env & AI Config Parity"
+        },
+        {
+          "id": "worktreeradar.healthPorts",
+          "name": "Worktree Health & Ports"
         }
       ]
     },
@@ -151,6 +155,30 @@
             ".dev.vars"
           ],
           "description": "Ignored environment files to compare by key names only across worktrees (values are never read or shown)."
+        },
+        "worktreeradar.configTargets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            ".claude/skills",
+            ".claude/agents",
+            ".claude/rules",
+            ".claude/docs",
+            ".cursor/rules",
+            ".codex",
+            "CLAUDE.md",
+            "AGENTS.md",
+            ".claude/settings.json",
+            ".cursorrules"
+          ],
+          "description": "Relative AI configuration directories and instruction files to compare across worktrees by path and SHA-256 digest only (file contents are never stored)."
+        },
+        "worktreeradar.probeListeners": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run a short, read-only OS socket check (lsof/ss/netstat) to flag declared dev-server ports that are already listening locally."
         }
       }
     }

@@ -1,11 +1,19 @@
 import { analyzeCollisions, DEFAULT_PROXIMITY_LINES } from './collision.mjs';
+import {
+  checkConfigParity,
+  createEmptyConfigParity,
+  DEFAULT_CONFIG_TARGETS,
+  sanitizeConfigTargets,
+} from './config-parity.mjs';
 import { DEFAULT_MAX_DIRTY_FILES, scanAllWorktreeHunks } from './diff-hunks.mjs';
 import { discoverWorktrees } from './discover.mjs';
 import { checkEnvParity, DEFAULT_ENV_FILES } from './env-parity.mjs';
 import { canonicalPath, getGitVersion } from './git.mjs';
 import { predictMergeMatrix } from './merge-preview.mjs';
+import { scanPortRadar } from './port-radar.mjs';
+import { checkWorktreeHealth } from './worktree-health.mjs';
 
-export const WORKTREERADAR_VERSION = '0.1.0';
+export const WORKTREERADAR_VERSION = '0.2.0';
 
 function throwIfAborted(signal) {
   if (signal?.aborted) {
@@ -32,6 +40,9 @@ export async function scanRepository(cwd = process.cwd(), options = {}) {
   const envFiles = Array.isArray(options.envFiles) && options.envFiles.length > 0
     ? options.envFiles
     : [...DEFAULT_ENV_FILES];
+  const configTargets = Array.isArray(options.configTargets) && options.configTargets.length > 0
+    ? sanitizeConfigTargets(options.configTargets)
+    : [...DEFAULT_CONFIG_TARGETS];
 
   throwIfAborted(options.signal);
 
@@ -42,9 +53,28 @@ export async function scanRepository(cwd = process.cwd(), options = {}) {
 
   throwIfAborted(options.signal);
 
-  const { commonGitDir, worktrees, activeWorktrees, defaultBase } = discovery;
+  const { commonGitDir, worktrees, activeWorktrees, mainWorktree, defaultBase } = discovery;
 
-  // Single worktree fast path: silent, zero noise
+  // Run read-only worktree health & port radar BEFORE single-worktree fast path
+  // so stale/prunable/orphan worktrees left behind after finishing parallel agents are still caught.
+  const [worktreeHealth, portRadar] = await Promise.all([
+    checkWorktreeHealth({
+      worktrees,
+      commonGitDir,
+      mainWorktree,
+      options,
+    }),
+    scanPortRadar(activeWorktrees, {
+      probeListeners: options.probeListeners !== false,
+      listenerProbe: options.listenerProbe,
+      timeout: options.portProbeTimeoutMs,
+      signal: options.signal,
+    }),
+  ]);
+
+  throwIfAborted(options.signal);
+
+  // Single worktree fast path: silent, zero noise (still surfaces stale/orphan health & port radar)
   if (activeWorktrees.length < 2) {
     const enrichedSingle = worktrees.map((wt) => ({
       ...wt,
@@ -57,6 +87,7 @@ export async function scanRepository(cwd = process.cwd(), options = {}) {
       scanError: null,
       files: [],
     }));
+    const configParity = createEmptyConfigParity(activeWorktrees[0] || null, configTargets);
 
     return {
       meta: {
@@ -96,6 +127,9 @@ export async function scanRepository(cwd = process.cwd(), options = {}) {
           totalIssues: 0,
         },
       },
+      worktreeHealth,
+      configParity,
+      portRadar,
       summary: {
         worktreeCount: worktrees.length,
         activeWorktreeCount: activeWorktrees.length,
@@ -106,18 +140,29 @@ export async function scanRepository(cwd = process.cwd(), options = {}) {
         predictedConflictPairCount: 0,
         predictedConflictFileCount: 0,
         envIssueCount: 0,
+        staleWorktreeCount: worktreeHealth.stats.staleCount,
+        orphanDirCount: worktreeHealth.stats.orphanDirCount,
+        worktreeHealthIssueCount: worktreeHealth.stats.totalIssues,
+        configDriftCount: 0,
+        portConflictCount: portRadar.stats.conflictCount,
+        portInUseCount: portRadar.stats.inUsePortCount,
         hasBlockingRisk: false,
       },
     };
   }
 
-  // Scan diff hunks across all active worktrees and check .env key parity in parallel
-  const [worktreeScans, envParity] = await Promise.all([
+  // Scan diff hunks across all active worktrees, .env key parity, and AI config parity in parallel
+  const [worktreeScans, envParity, configParity] = await Promise.all([
     scanAllWorktreeHunks(activeWorktrees, defaultBase, {
       ...options,
       maxDirtyFiles,
     }),
     checkEnvParity(activeWorktrees, { envFiles }),
+    checkConfigParity(activeWorktrees, {
+      configTargets,
+      maxConfigFiles: options.maxConfigFiles,
+      maxConfigFileBytes: options.maxConfigFileBytes,
+    }),
   ]);
 
   throwIfAborted(options.signal);
@@ -179,6 +224,12 @@ export async function scanRepository(cwd = process.cwd(), options = {}) {
     predictedConflictPairCount: conflictPairs.length,
     predictedConflictFileCount: uniqueConflictFiles.size,
     envIssueCount: envParity.stats.totalIssues,
+    staleWorktreeCount: worktreeHealth.stats.staleCount,
+    orphanDirCount: worktreeHealth.stats.orphanDirCount,
+    worktreeHealthIssueCount: worktreeHealth.stats.totalIssues,
+    configDriftCount: configParity.stats.totalIssues,
+    portConflictCount: portRadar.stats.conflictCount,
+    portInUseCount: portRadar.stats.inUsePortCount,
     hasBlockingRisk: collisionResult.stats.lineOverlapCount > 0 || conflictPairs.length > 0,
   };
 
@@ -208,6 +259,9 @@ export async function scanRepository(cwd = process.cwd(), options = {}) {
     },
     mergeOrder: mergeResult.mergeOrder,
     envParity,
+    worktreeHealth,
+    configParity,
+    portRadar,
     summary,
   };
 }

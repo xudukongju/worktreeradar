@@ -32,39 +32,53 @@ function findChromeExecutable() {
   throw new Error('Could not find Chrome/Chromium executable to render PNG assets.');
 }
 
-function renderHtmlToPng(chromePath, htmlPath, outPngPath, width, height, deviceScaleFactor = 1) {
-  execFileSync(
-    chromePath,
-    [
-      '--headless=new',
-      '--disable-gpu',
-      '--no-sandbox',
-      '--hide-scrollbars',
-      '--default-background-color=00000000',
-      `--force-device-scale-factor=${deviceScaleFactor}`,
-      `--window-size=${width},${height}`,
-      `--screenshot=${outPngPath}`,
-      `file://${htmlPath}`,
-    ],
-    { stdio: 'pipe', timeout: 30_000 },
-  );
+function renderHtmlToPng(chromePath, htmlPath, outPngPath, width, height, deviceScaleFactor = 1, userDataDir = null) {
+  const args = [
+    '--headless=new',
+    '--disable-gpu',
+    '--no-sandbox',
+    '--no-first-run',
+    '--disable-extensions',
+    '--disable-background-networking',
+    '--hide-scrollbars',
+    '--default-background-color=00000000',
+    `--force-device-scale-factor=${deviceScaleFactor}`,
+    `--window-size=${width},${height}`,
+    `--screenshot=${outPngPath}`,
+  ];
+  if (userDataDir) {
+    args.push(`--user-data-dir=${userDataDir}`);
+  }
+  args.push(`file://${htmlPath}`);
+  execFileSync(chromePath, args, { stdio: 'pipe', timeout: 30_000 });
 }
 
 function renderIconPng(chromePath, tmpDir) {
+  const outPng = join(ROOT, 'vscode-extension', 'media', 'icon.png');
+  if (existsSync(outPng) && !process.argv.includes('--render-icon')) {
+    return outPng;
+  }
   const svgPath = join(ROOT, 'vscode-extension', 'media', 'icon.svg');
   const svg = readFileSync(svgPath, 'utf8');
+  // Render at 512px when on macOS so Chrome --headless=new never clips small window heights,
+  // then downsample crisply to 128x128 with sips.
+  const useOversample = process.platform === 'darwin';
+  const renderDim = useOversample ? 512 : 128;
   const html = `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><style>
-  html, body { margin: 0; padding: 0; width: 128px; height: 128px; background: transparent; overflow: hidden; }
-  svg { display: block; width: 128px; height: 128px; }
+  html, body { margin: 0; padding: 0; width: ${renderDim}px; height: ${renderDim}px; background: transparent; overflow: hidden; }
+  svg { display: block; width: ${renderDim}px; height: ${renderDim}px; }
 </style></head>
 <body>${svg}</body>
 </html>`;
   const htmlPath = join(tmpDir, 'icon.html');
-  const outPng = join(ROOT, 'vscode-extension', 'media', 'icon.png');
+  const rawOut = useOversample ? join(tmpDir, 'icon-512.png') : outPng;
   writeFileSync(htmlPath, html, 'utf8');
-  renderHtmlToPng(chromePath, htmlPath, outPng, 128, 128, 1);
+  renderHtmlToPng(chromePath, htmlPath, rawOut, renderDim, renderDim, 1, join(tmpDir, 'chrome-profile-icon'));
+  if (useOversample) {
+    execFileSync('sips', ['-z', '128', '128', rawOut, '--out', outPng], { stdio: 'pipe', timeout: 15_000 });
+  }
   return outPng;
 }
 
@@ -176,14 +190,11 @@ function buildIdePreviewHtml(demoData, theme) {
       </div>`;
   }).join('');
 
-  const orderHtml = snapshot.mergeOrder.map((o) => `
-    <div class="order-item">
-      <span class="order-num">${o.rank}</span>
-      <span class="mono">${escapeHtml(o.label)}</span>
-      <span class="order-meta">${escapeHtml(o.branch || '')}</span>
-    </div>`).join('');
+  const orderInline = snapshot.mergeOrder
+    .map((o) => `${o.rank}. ${o.label}`)
+    .join(' → ');
 
-  const envHtml = snapshot.envParity.issues.map((iss) => `
+  const envHtml = snapshot.envParity.issues.slice(0, 2).map((iss) => `
     <div class="tree-row">
       <div class="tree-line">
         <span class="dot ${iss.status === 'missing_file' ? 'dot-danger' : 'dot-warn'}"></span>
@@ -193,6 +204,46 @@ function buildIdePreviewHtml(demoData, theme) {
         ? `missing file (${iss.missingKeys.length} keys)`
         : `missing: ${escapeHtml(iss.missingKeys.join(', '))}`}</div>
     </div>`).join('');
+
+  const configIssues = snapshot.configParity?.issues || [];
+  const configSummaryHtml = configIssues.length > 0
+    ? `<div class="tree-row">
+        <div class="tree-line">
+          <span class="dot dot-warn"></span>
+          <span class="mono tree-label">.claude/rules (AI config)</span>
+          <span class="badge badge-warn">${configIssues.length} drift</span>
+        </div>
+        <div class="tree-sub mono">wt-auth: drift · wt-billing: missing dir</div>
+      </div>`
+    : '';
+
+  const orphanDirs = snapshot.worktreeHealth?.orphanDirs || [];
+  const orphanHtml = orphanDirs.slice(0, 1).map((dir) => `
+    <div class="tree-row">
+      <div class="tree-line">
+        <span class="dot dot-danger"></span>
+        <span class="mono tree-label">${escapeHtml(dir.relPath)}</span>
+        <span class="badge badge-danger">orphan</span>
+      </div>
+      <div class="tree-sub mono">broken .git pointer · read-only notice</div>
+    </div>`).join('');
+
+  const portConflicts = snapshot.portRadar?.conflicts || [];
+  const portsHtml = portConflicts.slice(0, 2).map((c) => {
+    const live = c.inUse && c.listeners[0]
+      ? `${c.listeners[0].process || 'pid'}:${c.listeners[0].pid ?? '?'}`
+      : `${c.worktreeCount} WTs`;
+    const firstSource = (c.worktrees[0]?.sources?.[0] || '').split(' ')[0] || 'config';
+    return `
+      <div class="tree-row">
+        <div class="tree-line">
+          <span class="dot ${c.inUse ? 'dot-danger' : 'dot-warn'}"></span>
+          <span class="mono tree-label">:${escapeHtml(String(c.port))} · ${escapeHtml(firstSource)}</span>
+          <span class="badge ${c.inUse ? 'badge-danger' : 'badge-warn'}">${escapeHtml(c.inUse ? live : 'conflict')}</span>
+        </div>
+        <div class="tree-sub mono">${escapeHtml(c.worktrees.map((w) => w.worktreeLabel).join(', '))}</div>
+      </div>`;
+  }).join('');
 
   const authSide = sessionCol?.sides?.find((s) => s.worktreeLabel === 'wt-auth');
   const billingSide = sessionCol?.sides?.find((s) => s.worktreeLabel === 'wt-billing');
@@ -322,7 +373,7 @@ function buildIdePreviewHtml(demoData, theme) {
   }
   .act-icon svg { width: 20px; height: 20px; }
   .sidebar {
-    width: 332px;
+    width: 356px;
     background: ${t.sidebarBg};
     border-right: 1px solid ${t.border};
     display: flex;
@@ -330,7 +381,7 @@ function buildIdePreviewHtml(demoData, theme) {
     overflow: hidden;
   }
   .sb-header {
-    padding: 12px 16px 10px;
+    padding: 10px 15px 9px;
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.08em;
@@ -339,27 +390,27 @@ function buildIdePreviewHtml(demoData, theme) {
     border-bottom: 1px solid ${t.border};
   }
   .sb-section {
-    padding: 12px 16px;
+    padding: 10px 15px;
     border-bottom: 1px solid ${t.border};
   }
   .sb-section:last-child { border-bottom: none; }
   .sb-title {
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
     letter-spacing: 0.05em;
     text-transform: uppercase;
     color: ${t.textMuted};
-    margin-bottom: 10px;
+    margin-bottom: 7px;
     display: flex;
     justify-content: space-between;
   }
-  .tree-row { margin-bottom: 9px; }
+  .tree-row { margin-bottom: 6px; }
   .tree-row:last-child { margin-bottom: 0; }
   .tree-line {
     display: flex;
     align-items: center;
     gap: 7px;
-    font-size: 12px;
+    font-size: 11.5px;
   }
   .tree-label {
     flex: 1;
@@ -368,12 +419,14 @@ function buildIdePreviewHtml(demoData, theme) {
     text-overflow: ellipsis;
   }
   .tree-sub {
-    margin-top: 3px;
+    margin-top: 2px;
     margin-left: 14px;
-    font-size: 10.5px;
-    line-height: 1.45;
+    font-size: 10px;
+    line-height: 1.38;
     color: ${t.textDim};
-    word-break: break-word;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .dot {
     width: 7px;
@@ -395,12 +448,15 @@ function buildIdePreviewHtml(demoData, theme) {
   .badge-warn { background: ${t.warnPillBg}; color: ${t.warnPillText}; }
   .badge-clean { background: ${t.cleanPillBg}; color: ${t.cleanPillText}; }
   .order-wrap {
-    margin-top: 10px;
-    padding-top: 9px;
+    margin-top: 7px;
+    padding-top: 6px;
     border-top: 1px dashed ${t.border};
     display: flex;
-    flex-direction: column;
-    gap: 6px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 10.5px;
+    color: ${t.textDim};
   }
   .order-item {
     display: flex;
@@ -571,7 +627,7 @@ function buildIdePreviewHtml(demoData, theme) {
     <div class="headline-bar">
       <div class="brand-title">
         <span>WorktreeRadar</span>
-        <span class="brand-tag">Cross-Worktree Collision &amp; Zero-Write Merge-Tree Radar</span>
+        <span class="brand-tag">v${escapeHtml(snapshot.meta.version)} · Cross-Worktree Collision, Merge-Tree, AI Config &amp; Port Radar</span>
       </div>
       <div class="pill-row">
         <span class="top-pill">Git ${escapeHtml(`${snapshot.meta.gitVersion.major}.${snapshot.meta.gitVersion.minor}.${snapshot.meta.gitVersion.patch}`)}</span>
@@ -625,17 +681,27 @@ function buildIdePreviewHtml(demoData, theme) {
             </div>
             ${matrixHtml}
             <div class="order-wrap">
-              <div class="sb-title" style="margin-bottom:2px"><span>Recommended Merge Order</span></div>
-              ${orderHtml}
+              <span style="text-transform:uppercase;letter-spacing:0.04em;font-weight:700;font-size:10px;color:${t.textMuted}">Merge Order</span>
+              <span class="mono">${escapeHtml(orderInline)}</span>
             </div>
           </div>
 
           <div class="sb-section">
             <div class="sb-title">
-              <span>.env Key Parity</span>
-              <span>keys only</span>
+              <span>Env &amp; AI Config Parity</span>
+              <span>keys &amp; sha256</span>
             </div>
             ${envHtml}
+            ${configSummaryHtml}
+          </div>
+
+          <div class="sb-section">
+            <div class="sb-title">
+              <span>Worktree Health &amp; Ports</span>
+              <span>${snapshot.summary.worktreeHealthIssueCount} orphan · ${snapshot.summary.portConflictCount} ports</span>
+            </div>
+            ${orphanHtml}
+            ${portsHtml}
           </div>
         </aside>
 
@@ -681,8 +747,10 @@ function buildIdePreviewHtml(demoData, theme) {
           <div class="sb-alert mono">WorktreeRadar · ${snapshot.summary.activeWorktreeCount} WTs · ${snapshot.summary.lineOverlapCount} Clash</div>
           <div class="sb-meta mono">
             <span>feat/auth-rotation</span>
-            <span>${snapshot.summary.predictedConflictPairCount} merge-tree conflict</span>
-            <span>${snapshot.summary.envIssueCount} .env drift</span>
+            <span>${snapshot.summary.predictedConflictPairCount} merge conflict</span>
+            <span>${snapshot.summary.portConflictCount} port conflicts</span>
+            <span>${snapshot.summary.configDriftCount} AI config drift</span>
+            <span>${snapshot.summary.worktreeHealthIssueCount} orphan WT</span>
           </div>
         </div>
         <div class="sb-meta mono">
@@ -707,6 +775,15 @@ async function main() {
 
     let capturedDemo = null;
     await runDemoScan({
+      listenerProbe: async () => ({
+        status: 'ok',
+        tool: 'lsof',
+        reason: null,
+        listeners: [
+          { port: 3000, pid: 4218, process: 'node' },
+          { port: 8787, pid: 4390, process: 'workerd' },
+        ],
+      }),
       onReady(data) {
         capturedDemo = data;
       },
@@ -717,7 +794,7 @@ async function main() {
       const htmlPath = join(tmpDir, `preview-${theme}.html`);
       const outPath = join(ROOT, 'docs', `preview-${theme}.png`);
       writeFileSync(htmlPath, html, 'utf8');
-      renderHtmlToPng(chromePath, htmlPath, outPath, 1440, 900, 2);
+      renderHtmlToPng(chromePath, htmlPath, outPath, 1440, 900, 2, join(tmpDir, `chrome-profile-${theme}`));
       console.log(`Rendered ${outPath}`);
     }
   } finally {
